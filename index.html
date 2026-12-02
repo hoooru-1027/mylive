@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="ko" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0B1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MY LIVE · 실시간 현황판</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <!-- Firebase Compat SDK (안정적인 전역 로드 방식) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <style>
+    * { -webkit-tap-highlight-color: transparent; }
+    body {
+      background-color: #0B1120;
+      color: #F1F5F9;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      overscroll-behavior-y: none;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .card {
+      background: #131C31;
+      border: 1px solid #1E293B;
+      border-radius: 1rem;
+    }
+    .input-dark {
+      background: #0B1120;
+      border: 1px solid #334155;
+      color: #F8FAFC;
+      border-radius: 0.65rem;
+      padding: 0.55rem 0.75rem;
+      font-size: 0.875rem;
+      width: 100%;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .input-dark:focus { border-color: #38BDF8; }
+    .drag-scroll {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      cursor: grab;
+      scrollbar-width: thin;
+      scrollbar-color: #334155 transparent;
+    }
+    .drag-scroll:active { cursor: grabbing; }
+    .drag-scroll::-webkit-scrollbar { height: 5px; }
+    .drag-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 99px; }
+    .safe-pb { padding-bottom: calc(5.2rem + env(safe-area-inset-bottom)); }
+    .nav-safe { padding-bottom: env(safe-area-inset-bottom); }
+    @keyframes pulseRing {
+      0% { transform: scale(0.95); opacity: 0.85; }
+      70% { transform: scale(1.6); opacity: 0; }
+      100% { transform: scale(1.6); opacity: 0; }
+    }
+    .live-dot::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 9999px;
+      background: currentColor;
+      animation: pulseRing 1.6s infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased">
+
+  <!-- 상단 고정 헤더 -->
+  <header class="sticky top-0 z-30 bg-[#0B1120]/90 backdrop-blur-md border-b border-slate-800/80">
+    <div class="max-w-lg mx-auto px-4 h-14 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <span class="font-bold tracking-tight text-base text-white">MY LIVE</span>
+        <span id="sync-badge" class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+          <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>연결 중
+        </span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="guest-preview-btn" onclick="toggleGuestPreview()" class="hidden text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+          👁️ 게스트 보기
+        </button>
+        <button id="settings-btn" onclick="openSettingsModal()" class="hidden p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700" title="관리자 설정">
+          ⚙️
+        </button>
+        <button id="auth-btn" onclick="handleAuthButton()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-sm" title="관리자 로그인">
+          🔒
+        </button>
+      </div>
+    </div>
+    <!-- 게스트 미리보기 배너 -->
+    <div id="guest-preview-banner" class="hidden bg-indigo-600/90 text-white text-xs text-center py-1.5 px-3 font-medium">
+      게스트 화면 미리보기 중입니다.
+      <button onclick="toggleGuestPreview()" class="underline ml-2 font-bold">관리자로 돌아가기</button>
+    </div>
+  </header>
+
+  <!-- 메인 콘텐츠 컨테이너 -->
+  <main class="max-w-lg mx-auto px-4 pt-4 safe-pb space-y-4">
+
+    <!-- ==================== TAB 1: 메인 현황판 ==================== -->
+    <section id="tab-main" class="space-y-4">
+      <!-- 현재 실시간 상태 카드 -->
+      <div id="live-card" class="card p-5 relative overflow-hidden"></div>
+
+      <!-- 공부 종료 직후 첨부 안내 배너 -->
+      <div id="study-attach-prompt" class="hidden card p-3.5 border-sky-500/40 bg-sky-950/30 flex items-center justify-between gap-2">
+        <div class="text-xs text-sky-200">
+          <span class="font-semibold">공부 기록이 완료되었습니다.</span><br/>스샷이나 PDF를 바로 첨부할까요?
+        </div>
+        <div class="flex gap-1.5 shrink-0">
+          <button onclick="jumpToLatestStudyAttach()" class="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold text-xs">첨부하기</button>
+          <button onclick="dismissStudyPrompt()" class="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-400 text-xs">닫기</button>
+        </div>
+      </div>
+
+      <!-- 관리자 전용: 2단계 빠른 상태 변경 -->
+      <div id="admin-quick-panel" class="hidden card p-4 space-y-3.5 border-sky-500/30">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-sky-300">⚡ 현상황 변경 (관리자)</h2>
+          <span class="text-[11px] text-slate-400">선택 시 이전 활동 자동 마감</span>
+        </div>
+
+        <!-- 1단계: 대분류 -->
+        <div id="quick-cat-grid" class="grid grid-cols-3 gap-2"></div>
+
+        <!-- 2단계: 하위 항목 -->
+        <div id="quick-sub-wrap" class="space-y-2 pt-1 border-t border-slate-800">
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-slate-400">하위 항목 선택</span>
+            <div class="flex gap-1">
+              <input id="quick-sub-add-input" type="text" placeholder="새 하위항목" class="input-dark !py-1 !px-2 !text-xs !w-28" />
+              <button onclick="quickAddSubCategory()" class="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-white shrink-0">+ 추가</button>
+            </div>
+          </div>
+          <div id="quick-sub-chips" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <!-- 3단계: 상세 내용 -->
+        <div class="space-y-2">
+          <input id="quick-detail-input" type="text" placeholder="지금 자세히 무엇을 하고 있나요? (예: 역학 기출 3회독)" class="input-dark" />
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="startOrSwitchActivity()" class="py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition">
+              ▶ 상태 시작 / 전환
+            </button>
+            <button onclick="updateCurrentActivityMeta()" class="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-sm border border-slate-700 transition">
+              ✏️ 현재 내용만 수정
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 실시간 종합 통계 (오늘 / 7일 / 30일) -->
+      <div class="card p-4 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-sm font-bold text-white">📊 활동 시간 종합</h2>
+            <p id="period-total-label" class="text-[11px] text-slate-400 mt-0.5">실시간 자동 계산</p>
+          </div>
+          <div id="period-btns" class="flex bg-[#0B1120] p-1 rounded-lg border border-slate-800 text-xs">
+            <button onclick="setSummaryPeriod('today')" data-period="today" class="px-2.5 py-1 rounded-md font-medium">오늘</button>
+            <button onclick="setSummaryPeriod('7d')" data-period="7d" class="px-2.5 py-1 rounded-md font-medium">7일</button>
+            <button onclick="setSummaryPeriod('30d')" data-period="30d" class="px-2.5 py-1 rounded-md font-medium">30일</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+          <div class="h-44 relative flex items-center justify-center">
+            <canvas id="period-doughnut-canvas"></canvas>
+          </div>
+          <div id="period-stats-list" class="space-y-2 text-xs"></div>
+        </div>
+      </div>
+
+      <!-- 오늘의 타임라인 -->
+      <div class="card p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold text-white">🕒 오늘의 타임라인</h2>
+          <button id="timeline-select-toggle" onclick="toggleSelectMode('timeline')" class="hidden text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">선택 삭제</button>
+        </div>
+        <div id="timeline-select-bar" class="hidden flex items-center justify-between bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2 text-xs"></div>
+        <div id="timeline-list" class="space-y-2"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: 공부 ==================== -->
+    <section id="tab-study" class="hidden space-y-4">
+      <div id="study-summary-cards" class="grid grid-cols-3 gap-2.5"></div>
+
+      <!-- 관리자: 공부 기록 직접 추가 -->
+      <div id="study-admin-form" class="hidden card p-4 space-y-3 border-sky-500/30">
+        <h2 class="text-sm font-semibold text-sky-300">📚 공부 기록 & 파일 직접 추가</h2>
+        <div class="grid grid-cols-2 gap-2">
+          <input id="study-date-input" type="date" class="input-dark" />
+          <input id="study-min-input" type="number" min="0" placeholder="공부 시간(분)" class="input-dark" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <select id="study-sub-select" class="input-dark"></select>
+          <input id="study-detail-input" type="text" placeholder="공부 내용 요약" class="input-dark" />
+        </div>
+        <div class="space-y-1.5">
+          <label class="text-xs text-slate-400 block">스샷 / PDF 첨부 (구글 드라이브 자동 저장)</label>
+          <input id="study-file-input" type="file" accept="image/*,application/pdf" multiple class="block w-full text-xs text-slate-300 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-700 file:text-white file:text-xs" />
+        </div>
+        <button onclick="addManualStudyLog()" class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm">
+          + 공부 기록 저장
+        </button>
+      </div>
+
+      <!-- 공부 기록 목록 -->
+      <div class="card p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold text-white">📝 공부 히스토리 & 첨부파일</h2>
+          <button id="study-select-toggle" onclick="toggleSelectMode('study')" class="hidden text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">선택 삭제</button>
+        </div>
+        <div id="study-select-bar" class="hidden flex items-center justify-between bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2 text-xs"></div>
+        <div id="study-list" class="space-y-3"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 운동 ==================== -->
+    <section id="tab-exercise" class="hidden space-y-4">
+      <!-- 운동 세부 탭 -->
+      <div class="grid grid-cols-3 gap-1.5 bg-[#131C31] p-1 rounded-xl border border-slate-800 text-xs font-semibold">
+        <button onclick="setExerciseSubTab('weight')" data-ex-tab="weight" class="py-2 rounded-lg transition">⚖️ 체중·BMI</button>
+        <button onclick="setExerciseSubTab('running')" data-ex-tab="running" class="py-2 rounded-lg transition">🏃 러닝</button>
+        <button onclick="setExerciseSubTab('strength')" data-ex-tab="strength" class="py-2 rounded-lg transition">🏋️ 근력운동</button>
+      </div>
+
+      <!-- 3-1: 체중 & BMI -->
+      <div id="ex-panel-weight" class="space-y-4">
+        <div id="bmi-card" class="card p-4 space-y-3"></div>
+
+        <div id="weight-admin-panel" class="hidden card p-4 space-y-3 border-emerald-500/30">
+          <h3 class="text-sm font-semibold text-emerald-300">⚖️ 아침 몸무게 & 키 기록</h3>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="text-[11px] text-slate-400">키 (cm)</label>
+              <input id="input-height" type="number" step="0.1" placeholder="175" onchange="updateHeight()" class="input-dark mt-1" />
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400">날짜</label>
+              <input id="input-weight-date" type="date" class="input-dark mt-1" />
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400">몸무게 (kg)</label>
+              <input id="input-weight-val" type="number" step="0.1" placeholder="70.5" class="input-dark mt-1" />
+            </div>
+          </div>
+          <button onclick="addWeightLog()" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm">
+            몸무게 저장
+          </button>
+        </div>
+
+        <div class="card p-4 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">📈 체중 변화 추이</h3>
+            <span class="text-[11px] text-slate-400">← 좌우 드래그 →</span>
+          </div>
+          <div id="weight-chart-scroll" class="drag-scroll pb-1">
+            <div id="weight-chart-inner" class="h-52 relative">
+              <canvas id="weight-chart-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">체중 기록</h3>
+            <button id="weight-select-toggle" onclick="toggleSelectMode('weight')" class="hidden text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">선택 삭제</button>
+          </div>
+          <div id="weight-select-bar" class="hidden flex items-center justify-between bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2 text-xs"></div>
+          <div id="weight-list" class="space-y-2"></div>
+        </div>
+      </div>
+
+      <!-- 3-2: 러닝 -->
+      <div id="ex-panel-running" class="hidden space-y-4">
+        <div id="running-admin-panel" class="hidden card p-4 space-y-3 border-emerald-500/30">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-emerald-300">🏃 러닝 기록 & AI 스샷 자동입력</h3>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/80 border border-dashed border-emerald-500/40 space-y-2">
+            <label class="text-xs text-emerald-200 font-medium block">📸 러닝 앱 결과 스샷 올리면 거리·시간 자동 인식</label>
+            <input id="run-screenshot-input" type="file" accept="image/*" onchange="handleRunningScreenshotSelected(event)" class="block w-full text-xs text-slate-300 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:text-white file:text-xs" />
+            <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input id="run-ai-autosave" type="checkbox" class="rounded bg-slate-800 border-slate-600" />
+              인식 완료 시 즉시 자동 저장
+            </label>
+            <div id="run-ai-status" class="hidden text-xs font-medium"></div>
+            <div id="run-preview-box" class="hidden"></div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="text-[11px] text-slate-400">날짜</label>
+              <input id="run-date" type="date" class="input-dark mt-1" />
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400">거리 (km)</label>
+              <input id="run-dist" type="number" step="0.01" placeholder="5.00" class="input-dark mt-1" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="text-[11px] text-slate-400">소요 시간 (분)</label>
+              <input id="run-min" type="number" min="0" placeholder="28" class="input-dark mt-1" />
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400">초</label>
+              <input id="run-sec" type="number" min="0" max="59" placeholder="30" class="input-dark mt-1" />
+            </div>
+          </div>
+          <input id="run-note" type="text" placeholder="메모 (심박수, 컨디션, 코스 등)" class="input-dark" />
+          <button onclick="addRunningLog()" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm">
+            러닝 기록 저장
+          </button>
+        </div>
+
+        <div class="card p-4 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">📈 러닝 발전 그래프</h3>
+            <div class="flex bg-[#0B1120] p-0.5 rounded-lg border border-slate-800 text-[11px]">
+              <button id="run-chart-mode-dist" onclick="setRunChartMode('dist')" class="px-2 py-1 rounded-md">거리(km)</button>
+              <button id="run-chart-mode-pace" onclick="setRunChartMode('pace')" class="px-2 py-1 rounded-md">페이스</button>
+            </div>
+          </div>
+          <div id="run-chart-scroll" class="drag-scroll pb-1">
+            <div id="run-chart-inner" class="h-52 relative">
+              <canvas id="run-chart-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">러닝 기록</h3>
+            <button id="running-select-toggle" onclick="toggleSelectMode('running')" class="hidden text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">선택 삭제</button>
+          </div>
+          <div id="running-select-bar" class="hidden flex items-center justify-between bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2 text-xs"></div>
+          <div id="running-list" class="space-y-2.5"></div>
+        </div>
+      </div>
+
+      <!-- 3-3: 근력운동 -->
+      <div id="ex-panel-strength" class="hidden space-y-4">
+        <div id="strength-admin-panel" class="hidden card p-4 space-y-3 border-emerald-500/30">
+          <h3 class="text-sm font-semibold text-emerald-300">🏋️ 근력운동 기록</h3>
+          <div id="str-preset-chips" class="flex flex-wrap gap-1.5"></div>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="str-date" type="date" class="input-dark" />
+            <input id="str-name" type="text" placeholder="운동 종목 (예: 벤치프레스)" class="input-dark" />
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="text-[11px] text-slate-400">중량 (kg)</label>
+              <input id="str-weight" type="number" step="0.5" placeholder="60" class="input-dark mt-1" />
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400">회수 (reps)</label>
+              <input id="str-reps" type="number" min="1" placeholder="10" class="input-dark mt-1" />
+            </div>
+            <div>
+              <label class="text-[11px] text-slate-400">세트 (sets)</label>
+              <input id="str-sets" type="number" min="1" placeholder="4" class="input-dark mt-1" />
+            </div>
+          </div>
+          <input id="str-note" type="text" placeholder="메모 (선택)" class="input-dark" />
+          <button onclick="addStrengthLog()" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm">
+            근력 기록 저장
+          </button>
+        </div>
+
+        <div class="card p-4 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-white shrink-0">📈 볼륨 발전 추이</h3>
+            <select id="str-chart-filter" onchange="renderStrengthChart()" class="input-dark !py-1 !text-xs !w-auto max-w-[160px]"></select>
+          </div>
+          <div id="str-chart-scroll" class="drag-scroll pb-1">
+            <div id="str-chart-inner" class="h-52 relative">
+              <canvas id="str-chart-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">근력운동 기록</h3>
+            <button id="strength-select-toggle" onclick="toggleSelectMode('strength')" class="hidden text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">선택 삭제</button>
+          </div>
+          <div id="strength-select-bar" class="hidden flex items-center justify-between bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2 text-xs"></div>
+          <div id="strength-list" class="space-y-2"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: 코인 투자 ==================== -->
+    <section id="tab-crypto" class="hidden space-y-4">
+      <div id="crypto-stats-cards" class="grid grid-cols-2 gap-2.5"></div>
+
+      <div id="crypto-admin-panel" class="hidden card p-4 space-y-3 border-amber-500/30">
+        <h2 class="text-sm font-semibold text-amber-300">🪙 초기 자본 & 일일 마감 자본</h2>
+        <div class="flex gap-2 items-end">
+          <div class="flex-1">
+            <label class="text-[11px] text-slate-400">초기 투자 원금 (원)</label>
+            <input id="crypto-init-input" type="number" step="1000" placeholder="1000000" class="input-dark mt-1" />
+          </div>
+          <button onclick="saveInitialCapital()" class="px-3.5 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold shrink-0">원금 저장</button>
+        </div>
+        <div class="border-t border-slate-800 pt-3 grid grid-cols-2 gap-2">
+          <div>
+            <label class="text-[11px] text-slate-400">마감 날짜</label>
+            <input id="crypto-date" type="date" class="input-dark mt-1" />
+          </div>
+          <div>
+            <label class="text-[11px] text-slate-400">현재 총 자본 (원)</label>
+            <input id="crypto-capital" type="number" step="100" placeholder="1050000" class="input-dark mt-1" />
+          </div>
+        </div>
+        <input id="crypto-memo" type="text" placeholder="오늘의 매매 복기 / 메모" class="input-dark" />
+        <button onclick="addCryptoLog()" class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm">
+          일일 마감 자본 기록
+        </button>
+      </div>
+
+      <div class="card p-4 space-y-2">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold text-white">📈 자본·수익률 그래프</h3>
+          <div class="flex bg-[#0B1120] p-0.5 rounded-lg border border-slate-800 text-[11px]">
+            <button id="crypto-chart-mode-krw" onclick="setCryptoChartMode('krw')" class="px-2 py-1 rounded-md">자본(원)</button>
+            <button id="crypto-chart-mode-pct" onclick="setCryptoChartMode('pct')" class="px-2 py-1 rounded-md">수익률(%)</button>
+          </div>
+        </div>
+        <div id="crypto-chart-scroll" class="drag-scroll pb-1">
+          <div id="crypto-chart-inner" class="h-52 relative">
+            <canvas id="crypto-chart-canvas"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold text-white">일일 정산 기록</h3>
+          <button id="crypto-select-toggle" onclick="toggleSelectMode('crypto')" class="hidden text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">선택 삭제</button>
+        </div>
+        <div id="crypto-select-bar" class="hidden flex items-center justify-between bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2 text-xs"></div>
+        <div id="crypto-list" class="space-y-2"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 하단 고정 네비게이션 -->
+  <nav class="fixed bottom-0 inset-x-0 z-30 bg-[#0B1120]/95 backdrop-blur-md border-t border-slate-800 nav-safe">
+    <div id="bottom-nav" class="max-w-lg mx-auto flex justify-around items-center h-16 px-2"></div>
+  </nav>
+
+  <!-- ==================== 모달: 관리자 로그인 ==================== -->
+  <div id="modal-auth" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="card w-full max-w-sm p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base text-white">🔐 관리자 로그인</h3>
+        <button onclick="closeModal('modal-auth')" class="text-slate-400 hover:text-white text-lg">✕</button>
+      </div>
+      <div class="space-y-2.5">
+        <input id="login-email" type="email" placeholder="관리자 이메일" class="input-dark" />
+        <input id="login-password" type="password" placeholder="비밀번호" onkeydown="if(event.key==='Enter') submitAdminLogin()" class="input-dark" />
+        <p id="login-error" class="hidden text-xs text-rose-400"></p>
+      </div>
+      <button onclick="submitAdminLogin()" class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm">
+        로그인
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== 모달: 관리자 설정 ==================== -->
+  <div id="modal-settings" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="card w-full max-w-lg max-h-[88vh] overflow-y-auto p-5 space-y-6 rounded-b-none sm:rounded-2xl">
+      <div class="flex items-center justify-between sticky top-0 bg-[#131C31] pb-2 border-b border-slate-800 z-10">
+        <h3 class="font-bold text-base text-white">⚙️ 관리자 설정</h3>
+        <button onclick="closeModal('modal-settings')" class="text-slate-400 hover:text-white text-lg">✕</button>
+      </div>
+
+      <!-- 1. 게스트 공개/비공개 설정 -->
+      <div class="space-y-2.5">
+        <h4 class="text-xs font-bold text-sky-400 uppercase tracking-wider">게스트 공개 설정</h4>
+        <div class="space-y-2 text-sm">
+          <label class="flex items-center justify-between p-2.5 rounded-xl bg-[#0B1120] border border-slate-800">
+            <span>📚 공부 탭 공개</span>
+            <input id="vis-study" type="checkbox" onchange="updateVisibilitySetting()" class="w-4 h-4 accent-sky-500" />
+          </label>
+          <label class="flex items-center justify-between p-2.5 rounded-xl bg-[#0B1120] border border-slate-800">
+            <span>🏃 운동 탭 공개</span>
+            <input id="vis-exercise" type="checkbox" onchange="updateVisibilitySetting()" class="w-4 h-4 accent-sky-500" />
+          </label>
+          <label class="flex items-center justify-between p-2.5 rounded-xl bg-[#0B1120] border border-slate-800">
+            <span>🪙 코인 투자 탭 공개</span>
+            <input id="vis-crypto" type="checkbox" onchange="updateVisibilitySetting()" class="w-4 h-4 accent-sky-500" />
+          </label>
+          <label class="flex items-center justify-between p-2.5 rounded-xl bg-[#0B1120] border border-slate-800">
+            <span>📎 게스트에게 스샷/PDF 첨부파일 공개</span>
+            <input id="vis-attachments" type="checkbox" onchange="updateVisibilitySetting()" class="w-4 h-4 accent-sky-500" />
+          </label>
+        </div>
+      </div>
+
+      <!-- 2. 활동 목록 관리 -->
+      <div class="space-y-3">
+        <h4 class="text-xs font-bold text-sky-400 uppercase tracking-wider">활동 카테고리 & 하위항목 관리</h4>
+        <div id="settings-cat-list" class="space-y-2"></div>
+        <div class="p-3 rounded-xl bg-[#0B1120] border border-slate-800 space-y-2">
+          <div class="text-xs text-slate-400">새 활동 추가</div>
+          <div class="flex gap-2">
+            <input id="new-cat-icon" type="text" value="✨" class="input-dark !w-14 text-center" />
+            <input id="new-cat-name" type="text" placeholder="활동 이름" class="input-dark flex-1" />
+            <input id="new-cat-color" type="color" value="#A855F7" class="w-11 h-10 rounded-lg bg-transparent border border-slate-700 cursor-pointer" />
+          </div>
+          <button onclick="addNewCategory()" class="w-full py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold text-white">+ 카테고리 추가</button>
+        </div>
+      </div>
+
+      <!-- 3. 구글 드라이브 & AI 연동 -->
+      <div class="space-y-2.5">
+        <h4 class="text-xs font-bold text-sky-400 uppercase tracking-wider">구글 드라이브 & 러닝 AI 연동 (관리자 전용 저장)</h4>
+        <input id="gas-url-input" type="url" placeholder="Apps Script 웹 앱 URL (https://script.google.com/.../exec)" class="input-dark" />
+        <input id="gas-secret-input" type="password" placeholder="SECRET_KEY (Apps Script에 입력한 비밀키)" class="input-dark" />
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="saveAdminConfig()" class="py-2 rounded-lg bg-sky-500 text-slate-950 font-bold text-xs">연동 설정 저장</button>
+          <button onclick="testGasConnection()" class="py-2 rounded-lg bg-slate-700 text-white font-semibold text-xs">연결 테스트</button>
+        </div>
+        <button onclick="copyAppsScriptCode()" class="w-full py-2 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 text-xs font-semibold">
+          📋 Google Apps Script 서버 코드 복사하기
+        </button>
+        <p id="gas-status-msg" class="text-[11px] text-slate-400"></p>
+      </div>
+
+      <!-- 4. 백업 / 복원 / 초기화 -->
+      <div class="space-y-2.5">
+        <h4 class="text-xs font-bold text-sky-400 uppercase tracking-wider">데이터 백업 & 관리</h4>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="downloadBackupJSON()" class="py-2.5 rounded-xl bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold">
+            ⬇️ 백업 다운로드
+          </button>
+          <label class="py-2.5 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-300 text-xs font-bold text-center cursor-pointer">
+            ⬆️ 백업 복원하기
+            <input id="backup-file-input" type="file" accept="application/json" onchange="restoreBackupJSON(event)" class="hidden" />
+          </label>
+        </div>
+        <button onclick="confirmClearAllData()" class="w-full py-2 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-300 text-xs font-semibold">
+          🗑️ 모든 기록 비우기
+        </button>
+        <button onclick="adminLogout()" class="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold">
+          로그아웃
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 모달: 파일 미리보기 ==================== -->
+  <div id="modal-preview" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="card w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+        <h3 id="preview-title" class="text-sm font-bold text-white truncate pr-2">파일 미리보기</h3>
+        <div class="flex items-center gap-2 shrink-0">
+          <a id="preview-open-link" href="#" target="_blank" rel="noopener" class="text-xs px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300">새 창 열기</a>
+          <button onclick="closeModal('modal-preview')" class="text-slate-400 hover:text-white text-lg">✕</button>
+        </div>
+      </div>
+      <div id="preview-body" class="p-3 overflow-auto flex-1 flex items-center justify-center bg-[#080D1A]"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 모달: 파일명 수정 ==================== -->
+  <div id="modal-rename" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="card w-full max-w-sm p-5 space-y-4">
+      <h3 class="font-bold text-sm text-white">✏️ 파일 이름 수정</h3>
+      <input id="rename-input" type="text" class="input-dark" onkeydown="if(event.key==='Enter') confirmRenameFile()" />
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="closeModal('modal-rename')" class="py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold">취소</button>
+        <button onclick="confirmRenameFile()" class="py-2 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 모달: 삭제/초기화 확인 ==================== -->
+  <div id="modal-confirm" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="card w-full max-w-sm p-5 space-y-4">
+      <h3 id="confirm-title" class="font-bold text-base text-white">확인</h3>
+      <p id="confirm-message" class="text-xs text-slate-300 leading-relaxed"></p>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="closeModal('modal-confirm')" class="py-2.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold">취소</button>
+        <button id="confirm-ok-btn" class="py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold">삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div id="toast-container" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 space-y-2 w-[90%] max-w-sm pointer-events-none"></div>
+
+  <!-- 분리된 앱 로직 스크립트 -->
+  <script src="app.js"></script>
+</body>
+</html>
